@@ -524,8 +524,10 @@ async function openGame(src) {
 	const gam = await src.read('DARK.GAM');
 	if (gam) S.sys = readGamesys(gam, objnames);
 	S.sizes = gam ? await scanMissions(src, titles) : new Map();
-	S.shipped = parseIni(await (await fetch(`data/sets/${S.set}.ini`)).text());
-	const defaults = await (await fetch('data/items.json')).json();
+	// Revalidated, not taken from the browser's cache: a republish of the
+	// shipped fits shows on the next open, not ten minutes later.
+	S.shipped = parseIni(await (await fetch(`data/sets/${S.set}.ini`, { cache: 'no-cache' })).text());
+	const defaults = await (await fetch('data/items.json', { cache: 'no-cache' })).json();
 	const fromSet = [...S.shipped.keys()].filter(k => k.startsWith('item ') && !k.includes('#')).map(k => k.slice(5));
 	S.models = [...new Set([...defaults, ...fromSet])].filter(m => S.crfNames.has(m + '.bin'));
 	S.fits = store.get('itemfit:' + S.set, {});
