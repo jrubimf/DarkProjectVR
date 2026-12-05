@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
-import { parseLGMD, textureCandidates, decodePCX, readGamesys, parseObjnames, missionScales, openZip, under, parseLocalization } from './dark.js';
+import { parseLGMD, textureCandidates, decodePCX, readGamesys, parseObjnames, missionScales, openZip, under, parseLocalization, parseDDS, readTagFile } from './dark.js';
 import { place, unplace, mirrorAxis, T3, sizeRatio, FIST_AT, PINCH_AT, FIST_W, PINCH_W } from './place.js';
 
 const REPO = 'jrubimf/DarkProjectVR';      // where fits are sent (issues) and published
@@ -224,13 +224,23 @@ async function texture(material) {
 		if (n.endsWith('.pcx')) {
 			const p = decodePCX(u8);
 			if (p) tex = new THREE.DataTexture(p.rgba, p.width, p.height, THREE.RGBAFormat);
+		} else if (n.endsWith('.dds')) {
+			// The Remaster's: BC7 (or DXT), handed to the GPU as they are.
+			const d = parseDDS(u8);
+			const fmt = d && { bc7: [THREE.RGBA_BPTC_Format, 'EXT_texture_compression_bptc'],
+				dxt1: [THREE.RGBA_S3TC_DXT1_Format, 'WEBGL_compressed_texture_s3tc'],
+				dxt5: [THREE.RGBA_S3TC_DXT5_Format, 'WEBGL_compressed_texture_s3tc'] }[d.format];
+			if (fmt && renderer.extensions.has(fmt[1])) {
+				tex = new THREE.CompressedTexture(d.mipmaps, d.width, d.height, fmt[0]);
+				tex.minFilter = d.mipmaps.length > 1 ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
+			}
 		} else if (/\.(png|gif|bmp)$/.test(n)) {
 			try { tex = new THREE.Texture(await createImageBitmap(new Blob([u8]))); } catch { tex = null; }
 		}
 		if (!tex) continue;
 		tex.flipY = false;                   // v = 0 is the top row, as the game samples it
 		tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-		tex.magFilter = THREE.NearestFilter;
+		tex.magFilter = n.endsWith('.dds') ? THREE.LinearFilter : THREE.NearestFilter;   // 1998's pixels stay pixels
 		tex.colorSpace = THREE.SRGBColorSpace;
 		tex.needsUpdate = true;
 		return tex;
@@ -528,11 +538,13 @@ async function scanMissions(read, titles) {
 	return out;
 }
 
-// Thief Remastered has no RES\: the game's files are in its .kpf packs (zips), thiefee.kpf's
-// copy over thief.kpf's (dark_res.cpp archive::open), read in place. null when not there.
+// Thief Remastered has no RES\: the game's files are in its .kpf packs (zips), read in place.
+// Weakest first, so a later pack's copy wins: thief.kpf, thiefee.kpf, then the mods its
+// default mod_path puts ahead of them, T1 Fixed (gamesys, missions) and the enhanced
+// models and textures (mods/thiefee.kpf), as itemfit.py remaster_packs. null when none.
 async function openKpf(src) {
 	const all = new Map();
-	for (const pack of ['thief.kpf', 'thiefee.kpf']) {
+	for (const pack of ['thief.kpf', 'thiefee.kpf', 'mods/t1fixed.kpf', 'mods/thiefee.kpf']) {
 		const b = await src.blob(pack);
 		if (b) for (const [k, v] of await openZip(b)) all.set(k, v);
 	}
@@ -575,7 +587,15 @@ async function openGame(src) {
 		const loc = e ? parseLocalization(new TextDecoder().decode(await e.async())) : new Map();
 		for (const m of [objnames, titles]) for (const [k, v] of m) m.set(k, loc.get(v) ?? v);
 	}
-	const gam = await read('DARK.GAM');
+	// The gamesys miss1.mis names (T1 Fixed's t1fdark.gam on the Remaster), else DARK.GAM.
+	let gamName = 'DARK.GAM';
+	if (kpf) {
+		const m1 = await read('miss1.mis');
+		const g = m1 && readTagFile(m1).get('GAM_FILE');
+		const name = g && new TextDecoder('latin1').decode(g).split('\0')[0].trim();
+		if (name && kpf.has(name.toLowerCase())) gamName = name;
+	}
+	const gam = await read(gamName);
 	if (gam) S.sys = readGamesys(gam, objnames);
 	S.sizes = gam ? await scanMissions(read, titles) : new Map();
 	await loadHand(rem && HANDS.includes('remastered') ? 'remastered' : 'garrett');

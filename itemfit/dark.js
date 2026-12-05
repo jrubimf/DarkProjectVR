@@ -346,3 +346,28 @@ export function parseLocalization(text) {
 	}
 	return out;
 }
+
+// ---- DDS: Thief Remastered's textures (BC7 in a DX10 header; DXT1 / DXT5 too) ----------
+// -> { width, height, format: 'bc7' | 'dxt1' | 'dxt5', mipmaps: [{ data, width, height }] } or null
+export function parseDDS(u8) {
+	if (u8.length < 128 || cstr(u8, 0, 4) !== 'DDS ') return null;
+	const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+	const height = dv.getUint32(12, true), width = dv.getUint32(16, true);
+	const mips = Math.max(1, dv.getUint32(28, true));
+	const four = cstr(u8, 84, 4);
+	let format = null, at = 128, block = 16;
+	if (four === 'DX10') {
+		const dxgi = dv.getUint32(128, true);
+		if (dxgi === 98 || dxgi === 99) format = 'bc7';
+		at = 148;
+	} else if (four === 'DXT1') { format = 'dxt1'; block = 8; } else if (four === 'DXT5') format = 'dxt5';
+	if (!format) return null;
+	const mipmaps = [];
+	for (let i = 0, w = width, h = height; i < mips && w && h; i++, w = Math.max(1, w >> 1), h = Math.max(1, h >> 1)) {
+		const size = Math.max(1, (w + 3) >> 2) * Math.max(1, (h + 3) >> 2) * block;
+		if (at + size > u8.length) break;
+		mipmaps.push({ data: u8.subarray(at, at + size), width: w, height: h });
+		at += size;
+	}
+	return mipmaps.length ? { width, height, format, mipmaps } : null;
+}
