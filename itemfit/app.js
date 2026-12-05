@@ -576,8 +576,8 @@ async function openGame(src) {
 		}
 	}
 	const t2 = !rem && !!(await src.blob('thief2.exe') || await src.blob('Thief2VR.exe'));
-	// The Remaster's models and gamesys are Thief Gold's, byte for byte: the same fits.
-	S.set = t2 ? 't2' : 'tgold';
+	// The Remaster draws its own enhanced models: its own set (assets/items/t1r.ini).
+	S.set = t2 ? 't2' : rem ? 't1r' : 'tgold';
 	let objnames = new Map(), titles = new Map();
 	if (strFile(strings, 'objnames.str')) objnames = parseObjnames(await latin1(strFile(strings, 'objnames.str')));
 	if (strFile(strings, 'titles.str')) titles = parseObjnames(await latin1(strFile(strings, 'titles.str')));
