@@ -88,7 +88,7 @@ table.vals td:first-child { color: var(--soft); width: 64px; font-family: system
 		<div id="hint">Drag to orbit, right-drag to pan, wheel to zoom. W move, E rotate, Q local/grip axes. Ctrl+C / Ctrl+V copy a fit onto another item.</div>
 		<div id="welcome"><div>
 			<h1>Help fit Thief's items to the VR hand</h1>
-			<p>Open the folder Thief Gold or Thief 2 is installed in. The page reads the game's own
+			<p>Open the folder Thief Gold, Thief 2 or Thief Remastered is installed in. The page reads the game's own
 			models from it, in your browser: nothing is uploaded, and no game file is hosted here.</p>
 			<p>Pick an item, move and turn it with the handles or the numbers until it sits in the hand
 			the way Garrett would hold it, then send your fits. Each one is reviewed before it ships.</p>
@@ -100,6 +100,7 @@ table.vals td:first-child { color: var(--soft); width: 64px; font-family: system
 		<div id="title" class="small">Nothing picked yet.</div>
 		<h2>Hand</h2>
 		<div class="seg" id="hands"><button data-h="left">Left</button><button data-h="right" class="on">Right</button></div>
+		<div class="row" style="grid-template-columns:70px 1fr"><span>Model</span><select id="handmodel" title="The hand drawn. Opening Thief Remastered picks its own hand"></select></div>
 		<div class="row" style="grid-template-columns:70px 1fr"><span>Pose</span><select id="pose"></select></div>
 		<div class="row" style="grid-template-columns:70px 1fr"><span>Size</span><select id="size"></select></div>
 		<div class="row" style="grid-template-columns:70px 1fr"><span>Weapon</span><select id="weapon" title="Held, it fights as the sword or the blackjack: swings, guard, damage, knockouts and sounds, at its own length"></select></div>

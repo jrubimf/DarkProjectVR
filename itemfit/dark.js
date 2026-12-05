@@ -285,3 +285,64 @@ export function missionScales(u8, gam) {
 	}
 	return new Map([...out].map(([m, s]) => [m, [...s.values()]]));
 }
+
+// ---- zip archives read in place ------------------------------------------------------
+// Thief Remastered keeps the game's files in .kpf packs (zips) of hundreds of MB: only the
+// central directory is read, and an entry's bytes when asked for. -> Map(lower-case name ->
+// { name, async() -> Uint8Array }), the same use as a JSZip entry's.
+export async function openZip(blob) {
+	const slice = async (a, b) => new Uint8Array(await blob.slice(a, b).arrayBuffer());
+	const tailAt = Math.max(0, blob.size - 0x10000 - 22);
+	const tail = await slice(tailAt, blob.size);
+	let e = -1;
+	for (let i = tail.length - 22; i >= 0; i--) {
+		if (tail[i] === 0x50 && tail[i + 1] === 0x4b && tail[i + 2] === 5 && tail[i + 3] === 6) { e = i; break; }
+	}
+	if (e < 0) throw new Error('not a zip archive');
+	const tv = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
+	const n = tv.getUint16(e + 10, true), cdSize = tv.getUint32(e + 12, true), cdOff = tv.getUint32(e + 16, true);
+	const cd = await slice(cdOff, cdOff + cdSize);
+	const cv = new DataView(cd.buffer, cd.byteOffset, cd.byteLength);
+	const out = new Map();
+	for (let i = 0, o = 0; i < n && o + 46 <= cd.length; i++) {
+		if (cv.getUint32(o, true) !== 0x02014b50) break;
+		const method = cv.getUint16(o + 10, true), csize = cv.getUint32(o + 20, true);
+		const nl = cv.getUint16(o + 28, true), xl = cv.getUint16(o + 30, true), cl = cv.getUint16(o + 32, true);
+		const local = cv.getUint32(o + 42, true);
+		const name = td.decode(cd.subarray(o + 46, o + 46 + nl)).replace(/\\/g, '/');
+		o += 46 + nl + xl + cl;
+		if (name.endsWith('/')) continue;
+		out.set(name.toLowerCase(), {
+			name,
+			async async() {
+				const lh = await slice(local, local + 30);
+				const lv = new DataView(lh.buffer, lh.byteOffset, lh.byteLength);
+				const at = local + 30 + lv.getUint16(26, true) + lv.getUint16(28, true);
+				const raw = await slice(at, at + csize);
+				if (method === 0) return raw;
+				if (method !== 8) throw new Error(`${name}: zip method ${method}`);
+				const s = new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+				return new Uint8Array(await new Response(s).arrayBuffer());
+			},
+		});
+	}
+	return out;
+}
+
+// The entries of `zip` (openZip's) under folder `prefix` ('obj/'), named from there.
+export function under(zip, prefix) {
+	const out = new Map();
+	for (const [k, v] of zip) if (k.startsWith(prefix) && k.length > prefix.length) out.set(k.slice(prefix.length), v);
+	return out;
+}
+
+// Thief Remastered's objnames.str says "$Name_HealingPotion": a key of its localisation
+// (base.kpf localization/loc_english.txt, $key = "text"). -> Map(key -> text)
+export function parseLocalization(text) {
+	const out = new Map();
+	for (const line of text.split(/\r?\n/)) {
+		const eq = line.indexOf('='), q = line.split('"');
+		if (eq > 0 && q.length >= 3) out.set(line.slice(0, eq).trim(), q[1]);
+	}
+	return out;
+}

@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
-import { parseLGMD, textureCandidates, decodePCX, readGamesys, parseObjnames, missionScales } from './dark.js';
+import { parseLGMD, textureCandidates, decodePCX, readGamesys, parseObjnames, missionScales, openZip, under, parseLocalization } from './dark.js';
 import { place, unplace, mirrorAxis, T3, sizeRatio, FIST_AT, PINCH_AT, FIST_W, PINCH_W } from './place.js';
 
 const REPO = 'jrubimf/DarkProjectVR';      // where fits are sent (issues) and published
@@ -28,13 +28,18 @@ async function fromHandle(dir) {
 		}
 		return null;
 	};
-	return {
+	return withRead({
 		label: dir.name,
-		async read(path) {
+		async blob(path) {
 			const h = await find(dir, path.toLowerCase().split('/'));
-			return h ? new Uint8Array(await (await h.getFile()).arrayBuffer()) : null;
+			return h ? h.getFile() : null;
 		},
-	};
+	});
+}
+// read(path) -> the whole file; blob(path) -> the File, for a .kpf read in place.
+function withRead(src) {
+	src.read = async path => { const b = await src.blob(path); return b ? new Uint8Array(await b.arrayBuffer()) : null; };
+	return src;
 }
 function fromFileList(files) {
 	const map = new Map();
@@ -44,13 +49,25 @@ function fromFileList(files) {
 		label = parts[0];
 		map.set(parts.slice(1).join('/').toLowerCase(), f);
 	}
-	return { label, async read(path) { const f = map.get(path.toLowerCase()); return f ? new Uint8Array(await f.arrayBuffer()) : null; } };
+	return withRead({ label, async blob(path) { return map.get(path.toLowerCase()) || null; } });
 }
 function fromUrl(base) {     // ?game=<url>: tools/web_fit_serve.py's /game/, for testing
-	return {
+	// A file there, read by ranges (web_fit_serve.py answers them) as a Blob is sliced.
+	const remote = (url, size, a = 0, b = size) => ({
+		size: b - a,
+		slice: (x, y) => remote(url, size, a + x, a + Math.min(y ?? b - a, b - a)),
+		async arrayBuffer() {
+			if (b <= a) return new ArrayBuffer(0);
+			return (await fetch(url, { headers: { Range: `bytes=${a}-${b - 1}` } })).arrayBuffer();
+		},
+	});
+	return withRead({
 		label: base,
-		async read(path) { const r = await fetch(base + path); return r.ok ? new Uint8Array(await r.arrayBuffer()) : null; },
-	};
+		async blob(path) {
+			const r = await fetch(base + path, { method: 'HEAD' });
+			return r.ok ? remote(base + path, +r.headers.get('Content-Length')) : null;
+		},
+	});
 }
 
 // ---- state -------------------------------------------------------------------------------
@@ -150,11 +167,18 @@ addEventListener('resize', resize);
 renderer.setAnimationLoop(() => { orbit.update(); renderer.render(scene, camera); });
 
 // ---- the hand ----------------------------------------------------------------------------
-const hand = { meta: null, blocks: new Map(), geo: null, mesh: null };
+const hand = { key: null, meta: null, blocks: new Map(), geo: null, mesh: null };
 let POSES = ['None'];
-async function loadHand() {
-	hand.meta = await (await fetch('data/hand.json')).json();
-	const buf = await (await fetch('data/hand.bin')).arrayBuffer();
+const HAND_LABELS = { garrett: 'Garrett', remastered: 'Thief Remastered', zaya: 'Zaya' };
+// The hand model `key` (data/hands.json lists them: web_fit_build.py), in place of the last.
+async function loadHand(key) {
+	if (hand.key === key && hand.mesh) return;
+	hand.key = key;
+	$('handmodel').value = key;
+	hand.meta = await (await fetch(`data/hand_${key}.json`)).json();
+	const buf = await (await fetch(`data/hand_${key}.bin`)).arrayBuffer();
+	hand.blocks = new Map();
+	if (hand.mesh) { scene.remove(hand.mesh); hand.geo.dispose(); hand.mesh.material.map?.dispose(); hand.mesh.material.dispose(); }
 	const nv = hand.meta.verts, nt = hand.meta.tris;
 	const uv = new Float32Array(buf, 0, nv * 2);
 	const idx = new Uint32Array(buf, nv * 8, nt * 3);
@@ -164,13 +188,14 @@ async function loadHand() {
 	hand.geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(nv * 3), 3));
 	hand.geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
 	hand.geo.setIndex(new THREE.BufferAttribute(idx, 1));
-	const tex = await new THREE.TextureLoader().loadAsync('data/hand.png');
+	const tex = await new THREE.TextureLoader().loadAsync(`data/hand_${key}.png`);
 	tex.flipY = false;
 	tex.colorSpace = THREE.SRGBColorSpace;
 	hand.mesh = new THREE.Mesh(hand.geo, new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide }));
 	scene.add(hand.mesh);
 	POSES = Object.keys(hand.meta.poses);
 	$('pose').innerHTML = POSES.map(p => `<option>${p}</option>`).join('');
+	$('pose').value = S.pose;
 	GRIP.splice(0, 3, ...hand.meta.grip_point);
 }
 // The hand in `pose`, LEFT hand mirrored across X for the right.
@@ -480,10 +505,10 @@ $('send').addEventListener('click', () => {
 // ---- opening the game ----------------------------------------------------------------------
 // Every size each mission (miss1.mis .. miss30.mis in the folder) puts a model at, with the
 // missions' titles (titles.str, else the file name); its archetype's own size is { v: null }.
-async function scanMissions(src, titles) {
+async function scanMissions(read, titles) {
 	const out = new Map();
 	for (let n = 1; n <= 30; n++) {
-		const u8 = await src.read(`miss${n}.mis`);
+		const u8 = await read(`miss${n}.mis`);
 		if (!u8) continue;
 		status(`reading miss${n}.mis...`);
 		let found;
@@ -503,27 +528,58 @@ async function scanMissions(src, titles) {
 	return out;
 }
 
+// Thief Remastered has no RES\: the game's files are in its .kpf packs (zips), thiefee.kpf's
+// copy over thief.kpf's (dark_res.cpp archive::open), read in place. null when not there.
+async function openKpf(src) {
+	const all = new Map();
+	for (const pack of ['thief.kpf', 'thiefee.kpf']) {
+		const b = await src.blob(pack);
+		if (b) for (const [k, v] of await openZip(b)) all.set(k, v);
+	}
+	return all.size ? all : null;
+}
+const strFile = (files, name) => files.get('english/' + name) || files.get(name);
+const latin1 = async e => new TextDecoder('latin1').decode(await e.async('uint8array'));
+
 async function openGame(src) {
 	status('reading ' + src.label + '...');
-	const crf = await src.read('RES/obj.crf') || await src.read('obj.crf');
-	if (!crf) { status('No RES\\obj.crf in that folder: pick the folder Thief is installed in.'); return; }
-	S.crf = await JSZip.loadAsync(crf);
-	S.crfNames = new Map();
-	S.crf.forEach((path, entry) => { if (!entry.dir) S.crfNames.set(path.toLowerCase(), entry); });
-	const t2 = !!(await src.read('thief2.exe') || await src.read('Thief2VR.exe'));
+	const rem = !!await src.blob('Thief1Remastered.exe');
+	const kpf = rem || !await src.blob('RES/obj.crf') ? await openKpf(src) : null;
+	let strings = new Map(), read = p => src.read(p);
+	if (kpf) {
+		S.crf = kpf;
+		S.crfNames = under(kpf, 'obj/');
+		strings = under(kpf, 'strings/');
+		read = async p => { const e = kpf.get(p.toLowerCase()); return e ? e.async('uint8array') : src.read(p); };
+	} else {
+		const crf = await src.read('RES/obj.crf') || await src.read('obj.crf');
+		if (!crf) { status('No RES\\obj.crf (nor thief.kpf) in that folder: pick the folder Thief is installed in.'); return; }
+		S.crf = await JSZip.loadAsync(crf);
+		S.crfNames = new Map();
+		S.crf.forEach((path, entry) => { if (!entry.dir) S.crfNames.set(path.toLowerCase(), entry); });
+		const sc = await src.read('RES/strings.crf');
+		if (sc) {
+			const z = await JSZip.loadAsync(sc);
+			z.forEach((path, entry) => { if (!entry.dir) strings.set(path.toLowerCase(), entry); });
+		}
+	}
+	const t2 = !rem && !!(await src.blob('thief2.exe') || await src.blob('Thief2VR.exe'));
+	// The Remaster's models and gamesys are Thief Gold's, byte for byte: the same fits.
 	S.set = t2 ? 't2' : 'tgold';
 	let objnames = new Map(), titles = new Map();
-	const strings = await src.read('RES/strings.crf');
-	if (strings) {
-		const z = await JSZip.loadAsync(strings);
-		const f = Object.values(z.files).find(f => ['english/objnames.str', 'objnames.str'].includes(f.name.toLowerCase()));
-		if (f) objnames = parseObjnames(new TextDecoder('latin1').decode(await f.async('uint8array')));
-		const t = Object.values(z.files).find(f => ['english/titles.str', 'titles.str'].includes(f.name.toLowerCase()));
-		if (t) titles = parseObjnames(new TextDecoder('latin1').decode(await t.async('uint8array')));
+	if (strFile(strings, 'objnames.str')) objnames = parseObjnames(await latin1(strFile(strings, 'objnames.str')));
+	if (strFile(strings, 'titles.str')) titles = parseObjnames(await latin1(strFile(strings, 'titles.str')));
+	if ([...objnames.values(), ...titles.values()].some(v => v.startsWith('$'))) {
+		const base = await src.blob('base.kpf');
+		const e = base && (await openZip(base)).get('localization/loc_english.txt');
+		const loc = e ? parseLocalization(new TextDecoder().decode(await e.async())) : new Map();
+		for (const m of [objnames, titles]) for (const [k, v] of m) m.set(k, loc.get(v) ?? v);
 	}
-	const gam = await src.read('DARK.GAM');
+	const gam = await read('DARK.GAM');
 	if (gam) S.sys = readGamesys(gam, objnames);
-	S.sizes = gam ? await scanMissions(src, titles) : new Map();
+	S.sizes = gam ? await scanMissions(read, titles) : new Map();
+	await loadHand(rem && HANDS.includes('remastered') ? 'remastered' : 'garrett');
+	poseHand();
 	// Revalidated, not taken from the browser's cache: a republish of the
 	// shipped fits shows on the next open, not ten minutes later.
 	S.shipped = parseIni(await (await fetch(`data/sets/${S.set}.ini`, { cache: 'no-cache' })).text());
@@ -533,7 +589,7 @@ async function openGame(src) {
 	S.fits = store.get('itemfit:' + S.set, {});
 	S.cache.clear();
 	$('welcome').style.display = 'none';
-	$('game').textContent = `${t2 ? 'Thief 2' : 'Thief Gold'} (${src.label}): ${S.models.length} items`
+	$('game').textContent = `${rem ? 'Thief Remastered' : t2 ? 'Thief 2' : 'Thief Gold'} (${src.label}): ${S.models.length} items`
 		+ (gam ? '' : ' (no DARK.GAM: sizes may be off)');
 	fillList();
 	showSubs();
@@ -553,7 +609,10 @@ $('open').addEventListener('click', async () => {
 $('pick').addEventListener('change', e => { if (e.target.files.length) openGame(fromFileList(e.target.files)); });
 
 resize();
-await loadHand();
+const HANDS = await (await fetch('data/hands.json')).json();
+$('handmodel').innerHTML = HANDS.map(k => `<option value="${k}">${HAND_LABELS[k] || k}</option>`).join('');
+$('handmodel').addEventListener('change', async e => { await loadHand(e.target.value); poseHand(); });
+await loadHand('garrett');
 poseHand();
 $('views').querySelector('[data-v="5"]').click();
 const dev = new URLSearchParams(location.search).get('game');
